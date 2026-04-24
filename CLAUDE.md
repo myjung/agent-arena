@@ -1,3 +1,7 @@
+# CLAUDE.md
+
+> 이 파일은 이 repo에서 작업하는 Claude Code 세션에 자동으로 읽히는 프로젝트 지침이다. 외부 사용자용 문서는 [README](README.md) / [README.ko](README.ko.md) 참조.
+
 ## 목적
 이 프로젝트는 CLI 기반 코딩 에이전트 도구들의 프롬프트 이해능력과 작업수행능력을 비교하는 것을 목표로 한다.
 
