@@ -147,6 +147,27 @@ Claude Code는 `CLAUDE.md` 를, Codex는 `AGENTS.md` 를 에이전트별 지시 
 ./arena run refactor-fastapi             # initial_workspace 시드가 있는 입력
 ```
 
+### 모델 / effort override
+
+플래그를 생략하면 각 CLI의 기본값이 사용됩니다. 에이전트별로 override 가능:
+
+| 플래그 | 허용 값 | 전달 경로 |
+|---|---|---|
+| `--claude-model <alias\|id>` | `opus`, `sonnet`, 또는 `claude-opus-4-7` 같은 full id | `claude --model` |
+| `--claude-effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` | `claude --effort` |
+| `--codex-model <id>` | 예: `gpt-5-codex` | `codex exec --model` |
+| `--codex-effort <level>` | `minimal`, `low`, `medium`, `high` | `codex exec -c model_reasoning_effort=...` |
+
+예시:
+
+```bash
+./arena run refactor-fastapi \
+  --claude-model opus --claude-effort high \
+  --codex-model  gpt-5-codex --codex-effort high
+```
+
+선택된 값은 `results/run-N/meta.txt` 에 실행시간, exit code와 함께 기록됩니다.
+
 헤드리스 실행 로그는 `claude-run.log`, `codex-run.log` 에 저장되며, 실시간 워크스페이스
 활동은 `workspace/<model>/session.log` 에서 확인할 수 있습니다.
 
@@ -175,7 +196,8 @@ codex  --dangerously-bypass-approvals-and-sandbox "$(cat /inputs/url-shortener/p
 - `claude/workspace/` — Claude Code가 생성한 파일
 - `codex/workspace/` — Codex가 생성한 파일
 - `claude/session.jsonl`, `codex/session.jsonl` — 원본 대화 로그
-- `meta.txt` — 실행 시각과 CLI 버전 정보
+- `meta.txt` — 입력 이름, 에이전트별 model/effort/실행시간/exit code, CLI 버전,
+  아카이브/시작 시각
 
 ## 주요 플래그
 

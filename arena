@@ -9,6 +9,7 @@ export UID
 export GID="$(id -g)"
 
 DEFAULT_INPUT="url-shortener"
+RUN_META=".arena-last-run"
 
 usage() {
   cat <<'EOF'
@@ -21,7 +22,7 @@ Commands:
   login [claude|codex]               Run interactive OAuth login. No arg = both,
                                      sequentially (claude first, then codex).
   verify                             Run sanity checks inside both containers
-  run [INPUT]                        Run both models in parallel against INPUT.
+  run [INPUT] [MODEL-FLAGS]          Run both models in parallel against INPUT.
                                      INPUT is a directory name under inputs/
                                      (e.g. "url-shortener" -> inputs/url-shortener/).
                                      Each input directory must contain prompt.md
@@ -29,6 +30,12 @@ Commands:
                                      contents are copied into workspace/<agent>/
                                      before the run. Defaults to url-shortener.
   run --only <claude|codex> [INPUT]  Run only one model.
+
+  Model/effort flags (all optional, default = CLI default):
+    --claude-model <alias|id>        e.g. opus, sonnet, claude-opus-4-7
+    --claude-effort <level>          low, medium, high, xhigh, max
+    --codex-model <id>               e.g. gpt-5-codex
+    --codex-effort <level>           minimal, low, medium, high
   archive                            Snapshot the latest run to results/run-N/
   reset                              Wipe workspace + in-container session history
   help                               Show this message
@@ -121,31 +128,34 @@ cmd_verify() {
 }
 
 # Run a single model against a container-side prompt path.
-# The prompt path is passed as $1 to the inner shell via positional args, which
-# preserves single-quote literal semantics and avoids host-side interpolation.
+#
+# Positional args are passed through to the inner bash shell so that
+# single-quoted heredoc-style strings are not interpolated on the host:
+#   $1 = prompt path, $2 = model (or empty), $3 = effort (or empty)
 run_model() {
-  local model="$1" container_prompt="$2"
+  local model="$1" container_prompt="$2" model_id="${3:-}" effort="${4:-}"
   case "$model" in
     claude)
       docker compose exec -T claude bash -c '
         cd /workspace
-        timeout 2h claude \
-          --dangerously-skip-permissions \
-          -p "$(cat "$1")" \
+        args=(--dangerously-skip-permissions)
+        [[ -n "$2" ]] && args+=(--model "$2")
+        [[ -n "$3" ]] && args+=(--effort "$3")
+        timeout 2h claude "${args[@]}" -p "$(cat "$1")" \
           2>&1 | tee /workspace/session.log
         echo "[exit code: $?]" >> /workspace/session.log
-      ' _ "$container_prompt"
+      ' _ "$container_prompt" "$model_id" "$effort"
       ;;
     codex)
       docker compose exec -T codex bash -c '
         cd /workspace
-        timeout 2h codex exec \
-          --skip-git-repo-check \
-          --dangerously-bypass-approvals-and-sandbox \
-          "$(cat "$1")" \
+        args=(--skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
+        [[ -n "$2" ]] && args+=(--model "$2")
+        [[ -n "$3" ]] && args+=(-c "model_reasoning_effort=$3")
+        timeout 2h codex exec "${args[@]}" "$(cat "$1")" \
           2>&1 | tee /workspace/session.log
         echo "[exit code: $?]" >> /workspace/session.log
-      ' _ "$container_prompt"
+      ' _ "$container_prompt" "$model_id" "$effort"
       ;;
     *)
       echo "error: unknown model: $model" >&2
@@ -154,14 +164,33 @@ run_model() {
   esac
 }
 
+# Append key=value to the run metadata file.
+meta_put() { printf '%s=%s\n' "$1" "$2" >> "$RUN_META"; }
+
+# Format a wall-clock duration from two epoch timestamps.
+human_duration() {
+  local start="$1" end="$2"
+  local secs=$((end - start))
+  local h=$((secs / 3600)) m=$(((secs % 3600) / 60)) s=$((secs % 60))
+  if (( h > 0 )); then printf '%dh%02dm%02ds' "$h" "$m" "$s"
+  elif (( m > 0 )); then printf '%dm%02ds' "$m" "$s"
+  else printf '%ds' "$s"
+  fi
+}
+
 cmd_run() {
   local only="" input_arg=""
+  local claude_model="" claude_effort="" codex_model="" codex_effort=""
   while (( $# > 0 )); do
     case "$1" in
-      --only)     only="${2:-}"; shift 2 ;;
-      -h|--help)  usage; return 0 ;;
-      -*)         echo "error: unknown option: $1" >&2; return 1 ;;
-      *)          input_arg="$1"; shift ;;
+      --only)           only="${2:-}"; shift 2 ;;
+      --claude-model)   claude_model="${2:-}"; shift 2 ;;
+      --claude-effort)  claude_effort="${2:-}"; shift 2 ;;
+      --codex-model)    codex_model="${2:-}"; shift 2 ;;
+      --codex-effort)   codex_effort="${2:-}"; shift 2 ;;
+      -h|--help)        usage; return 0 ;;
+      -*)               echo "error: unknown option: $1" >&2; return 1 ;;
+      *)                input_arg="$1"; shift ;;
     esac
   done
   input_arg="${input_arg:-$DEFAULT_INPUT}"
@@ -172,30 +201,62 @@ cmd_run() {
   container_prompt="${resolved#*$'\t'}"
   echo "[$(date '+%H:%M:%S')] input: $host_dir -> $container_prompt"
 
+  # Reset and seed the metadata file. Archive reads it to populate meta.txt.
+  : > "$RUN_META"
+  meta_put input "${host_dir#inputs/}"
+  meta_put initial_workspace "$([[ -d "$host_dir/initial_workspace" ]] && echo yes || echo no)"
+  meta_put only "$only"
+  meta_put claude_model    "$claude_model"
+  meta_put claude_effort   "$claude_effort"
+  meta_put codex_model     "$codex_model"
+  meta_put codex_effort    "$codex_effort"
+  meta_put started_at      "$(date '+%Y-%m-%d %H:%M:%S')"
+
+  local claude_start codex_start claude_end codex_end cstatus=0 xstatus=0
   case "$only" in
     claude)
       seed_workspace "$host_dir" claude
-      run_model claude "$container_prompt"
+      claude_start=$(date +%s)
+      run_model claude "$container_prompt" "$claude_model" "$claude_effort" || cstatus=$?
+      claude_end=$(date +%s)
+      meta_put claude_start "$claude_start"
+      meta_put claude_end   "$claude_end"
+      meta_put claude_exit  "$cstatus"
+      (( cstatus == 0 )) || return "$cstatus"
       ;;
     codex)
       seed_workspace "$host_dir" codex
-      run_model codex  "$container_prompt"
+      codex_start=$(date +%s)
+      run_model codex "$container_prompt" "$codex_model" "$codex_effort" || xstatus=$?
+      codex_end=$(date +%s)
+      meta_put codex_start "$codex_start"
+      meta_put codex_end   "$codex_end"
+      meta_put codex_exit  "$xstatus"
+      (( xstatus == 0 )) || return "$xstatus"
       ;;
     "")
       seed_workspace "$host_dir" claude
       seed_workspace "$host_dir" codex
       echo "[$(date '+%H:%M:%S')] Running claude and codex in parallel (2h each)"
-      run_model claude "$container_prompt" > claude-run.log 2>&1 &
+      claude_start=$(date +%s); codex_start=$claude_start
+      run_model claude "$container_prompt" "$claude_model" "$claude_effort" > claude-run.log 2>&1 &
       local cpid=$!
-      run_model codex  "$container_prompt" > codex-run.log 2>&1 &
+      run_model codex  "$container_prompt" "$codex_model"  "$codex_effort"  > codex-run.log  2>&1 &
       local xpid=$!
       echo "  claude pid=$cpid (log: claude-run.log)"
       echo "  codex  pid=$xpid (log: codex-run.log)"
-      local cstatus=0 xstatus=0
       wait "$cpid" || cstatus=$?
+      claude_end=$(date +%s)
       echo "[$(date '+%H:%M:%S')] claude finished (exit=$cstatus)"
       wait "$xpid" || xstatus=$?
+      codex_end=$(date +%s)
       echo "[$(date '+%H:%M:%S')] codex  finished (exit=$xstatus)"
+      meta_put claude_start "$claude_start"
+      meta_put claude_end   "$claude_end"
+      meta_put claude_exit  "$cstatus"
+      meta_put codex_start  "$codex_start"
+      meta_put codex_end    "$codex_end"
+      meta_put codex_exit   "$xstatus"
       [[ $cstatus -eq 0 && $xstatus -eq 0 ]] || return 1
       ;;
     *)
@@ -232,12 +293,62 @@ cmd_archive() {
     docker compose cp "codex:$codex_session" "$run_dir/codex/session.jsonl" 2>/dev/null || true
   fi
 
-  cat > "$run_dir/meta.txt" <<META
-run:       $n
-timestamp: $(date '+%Y-%m-%d %H:%M:%S')
-claude:    $(docker compose exec claude claude --version 2>/dev/null | head -1 || echo '?')
-codex:     $(docker compose exec codex codex --version 2>/dev/null | head -1 || echo '?')
-META
+  # Pull per-agent run config from .arena-last-run (written by cmd_run).
+  # Missing file just means the values will be empty — still produce a meta.txt.
+  local m_input="" m_seed="" m_started="" m_only=""
+  local m_claude_model="" m_claude_effort="" m_claude_start="" m_claude_end="" m_claude_exit=""
+  local m_codex_model=""  m_codex_effort=""  m_codex_start=""  m_codex_end=""  m_codex_exit=""
+  if [[ -f "$RUN_META" ]]; then
+    # shellcheck disable=SC1090
+    while IFS='=' read -r k v; do
+      case "$k" in
+        input)          m_input="$v" ;;
+        initial_workspace) m_seed="$v" ;;
+        started_at)     m_started="$v" ;;
+        only)           m_only="$v" ;;
+        claude_model)   m_claude_model="$v" ;;
+        claude_effort)  m_claude_effort="$v" ;;
+        claude_start)   m_claude_start="$v" ;;
+        claude_end)     m_claude_end="$v" ;;
+        claude_exit)    m_claude_exit="$v" ;;
+        codex_model)    m_codex_model="$v" ;;
+        codex_effort)   m_codex_effort="$v" ;;
+        codex_start)    m_codex_start="$v" ;;
+        codex_end)      m_codex_end="$v" ;;
+        codex_exit)     m_codex_exit="$v" ;;
+      esac
+    done < "$RUN_META"
+  fi
+
+  local claude_version codex_version
+  claude_version=$(docker compose exec claude claude --version 2>/dev/null | head -1 | tr -d '\r' || echo '?')
+  codex_version=$(docker compose exec  codex  codex  --version 2>/dev/null | head -1 | tr -d '\r' || echo '?')
+
+  fmt_agent() {
+    local name="$1" model="$2" effort="$3" start="$4" end="$5" exit_code="$6" version="$7"
+    printf '  version:   %s\n' "$version"
+    printf '  model:     %s\n' "${model:-(default)}"
+    printf '  effort:    %s\n' "${effort:-(default)}"
+    if [[ -n "$start" && -n "$end" ]]; then
+      printf '  runtime:   %s\n' "$(human_duration "$start" "$end")"
+    fi
+    [[ -n "$exit_code" ]] && printf '  exit:      %s\n' "$exit_code"
+  }
+
+  {
+    echo "run:              $n"
+    echo "archived_at:      $(date '+%Y-%m-%d %H:%M:%S')"
+    [[ -n "$m_started" ]] && echo "started_at:       $m_started"
+    [[ -n "$m_input"   ]] && echo "input:            $m_input"
+    [[ -n "$m_seed"    ]] && echo "initial_workspace: $m_seed"
+    [[ -n "$m_only"    ]] && echo "only:             $m_only"
+    echo
+    echo "claude:"
+    fmt_agent claude "$m_claude_model" "$m_claude_effort" "$m_claude_start" "$m_claude_end" "$m_claude_exit" "$claude_version"
+    echo
+    echo "codex:"
+    fmt_agent codex  "$m_codex_model"  "$m_codex_effort"  "$m_codex_start"  "$m_codex_end"  "$m_codex_exit"  "$codex_version"
+  } > "$run_dir/meta.txt"
 
   echo "[$(date '+%H:%M:%S')] Done: $run_dir ($(find "$run_dir" -type f | wc -l) files)"
 }

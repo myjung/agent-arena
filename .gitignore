@@ -18,6 +18,7 @@ codex-workspace/
 
 # ── run artifacts (local only, not committed) ─────────────────────────────────
 results/
+.arena-last-run
 
 # ── Python ────────────────────────────────────────────────────────────────────
 **/__pycache__/

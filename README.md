@@ -150,6 +150,28 @@ instruction handling.
 ./arena run refactor-fastapi             # input with initial_workspace seed
 ```
 
+### Model and effort overrides
+
+By default each agent uses whatever its CLI defaults to. Override per agent:
+
+| Flag | Accepts | Passed to |
+|---|---|---|
+| `--claude-model <alias\|id>` | `opus`, `sonnet`, or a full id like `claude-opus-4-7` | `claude --model` |
+| `--claude-effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` | `claude --effort` |
+| `--codex-model <id>` | e.g. `gpt-5-codex` | `codex exec --model` |
+| `--codex-effort <level>` | `minimal`, `low`, `medium`, `high` | `codex exec -c model_reasoning_effort=...` |
+
+Example:
+
+```bash
+./arena run refactor-fastapi \
+  --claude-model opus --claude-effort high \
+  --codex-model  gpt-5-codex --codex-effort high
+```
+
+Selected values are recorded in `results/run-N/meta.txt` alongside runtime and
+exit code for each agent.
+
 Headless logs land in `claude-run.log` and `codex-run.log`; live in-workspace
 activity is in `workspace/<model>/session.log`.
 
@@ -178,7 +200,8 @@ codex  --dangerously-bypass-approvals-and-sandbox "$(cat /inputs/url-shortener/p
 - `claude/workspace/` — files produced by Claude Code
 - `codex/workspace/` — files produced by Codex
 - `claude/session.jsonl`, `codex/session.jsonl` — raw conversation logs
-- `meta.txt` — timestamp and CLI versions
+- `meta.txt` — input name, per-agent model/effort/runtime/exit, CLI versions,
+  archive + start timestamps
 
 ## Key flags
 
