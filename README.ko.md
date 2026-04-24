@@ -185,6 +185,27 @@ claude --dangerously-skip-permissions -p "$(cat /inputs/url-shortener/prompt.md)
 codex  --dangerously-bypass-approvals-and-sandbox "$(cat /inputs/url-shortener/prompt.md)"
 ```
 
+## 실행 중 모니터링
+
+긴 작업(도구 루프, 수 시간짜리 태스크) 도중에 `docker exec` 으로 직접 들어가지
+않고도 진행 상황을 확인할 수 있습니다. `./arena status` 는 각 컨테이너 내부의
+세션 JSONL을 파싱해서 에이전트별 한 줄 요약을 출력합니다:
+
+```bash
+./arena status
+# claude  elapsed=12m03s  events=47  tools=11  chars=3842  tokens=in:82.1k/out:4.2k  last=tool:Edit (3s ago)
+# codex   elapsed=12m03s  events=119 tools=23  chars=5117  tokens=in:194.0k/out:8.8k last=tool:function_call (1s ago)
+
+./arena status --watch          # 3초마다 갱신, Ctrl-C 로 종료
+./arena status --watch 10       # 10초마다 갱신
+
+./arena status --tail           # 최근 10개 assistant text + tool call (양쪽)
+./arena status --tail claude    # 한쪽만
+./arena status --tail --tail-n 30
+```
+
+JSONL 파일만 읽으므로 실행 중인 에이전트에 영향이 없습니다.
+
 ## 결과 아카이브 및 초기화
 
 ```bash

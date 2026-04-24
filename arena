@@ -36,6 +36,11 @@ Commands:
     --claude-effort <level>          low, medium, high, xhigh, max
     --codex-model <id>               e.g. gpt-5-codex
     --codex-effort <level>           minimal, low, medium, high
+  status [--watch [SECS]]            One-line summary per agent, parsed from the
+                                     live session JSONL inside each container.
+                                     --watch: re-print every SECS (default 3).
+  status --tail [AGENT] [--tail-n N] Dump recent assistant text + tool calls.
+                                     AGENT = claude | codex | both (default both).
   archive                            Snapshot the latest run to results/run-N/
   reset                              Wipe workspace + in-container session history
   help                               Show this message
@@ -353,6 +358,10 @@ cmd_archive() {
   echo "[$(date '+%H:%M:%S')] Done: $run_dir ($(find "$run_dir" -type f | wc -l) files)"
 }
 
+cmd_status() {
+  exec python3 scripts/arena_status.py "$@"
+}
+
 cmd_reset() {
   echo "[$(date '+%H:%M:%S')] Resetting workspace"
   for svc in claude codex; do
@@ -379,6 +388,7 @@ main() {
     login)          cmd_login   "$@" ;;
     verify)         cmd_verify  "$@" ;;
     run)            cmd_run     "$@" ;;
+    status)         cmd_status  "$@" ;;
     archive)        cmd_archive "$@" ;;
     reset)          cmd_reset   "$@" ;;
     -h|--help|help) usage ;;

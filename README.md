@@ -189,6 +189,28 @@ claude --dangerously-skip-permissions -p "$(cat /inputs/url-shortener/prompt.md)
 codex  --dangerously-bypass-approvals-and-sandbox "$(cat /inputs/url-shortener/prompt.md)"
 ```
 
+## Monitoring a live run
+
+Long runs (tool loops, multi-hour tasks) benefit from a health check without
+opening two `docker exec` shells. `./arena status` parses the session JSONL
+that each agent writes inside its container and prints a one-line summary:
+
+```bash
+./arena status
+# claude  elapsed=12m03s  events=47  tools=11  chars=3842  tokens=in:82.1k/out:4.2k  last=tool:Edit (3s ago)
+# codex   elapsed=12m03s  events=119 tools=23  chars=5117  tokens=in:194.0k/out:8.8k last=tool:function_call (1s ago)
+
+./arena status --watch          # refresh every 3s, Ctrl-C to exit
+./arena status --watch 10       # refresh every 10s
+
+./arena status --tail           # last 10 assistant text + tool calls, both agents
+./arena status --tail claude    # one agent only
+./arena status --tail --tail-n 30
+```
+
+The reader is read-only and touches only the JSONL files; it has no effect on
+the running agents.
+
 ## Archiving and resetting
 
 ```bash
