@@ -1,0 +1,55 @@
+# Agent Arena — parallel evaluation environment for Claude Code and Codex
+#
+# Authentication (choose one per model):
+#   A) API key : set ANTHROPIC_API_KEY / OPENAI_API_KEY in .env
+#   B) OAuth   : run `claude auth login` / `codex login` inside the container
+#                tokens are persisted in auth/ volume — no re-login after restart
+#
+# network_mode: host — OAuth callback (localhost:PORT) reaches the host browser directly
+# Log in one model at a time to avoid port conflicts
+
+services:
+  claude:
+    build:
+      context: .
+      target: claude
+      args:
+        USER_ID: "${UID:-1000}"
+        GROUP_ID: "${GID:-1000}"
+    image: agent-arena-claude:latest
+    container_name: arena-claude
+    network_mode: host
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      # OAuth tokens — persist across container restarts
+      - ./auth/claude:/home/ubuntu/.claude
+      - ./workspace/claude:/workspace
+      - ./prompts:/prompts:ro
+      - ./scripts:/scripts:ro
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]
+
+  codex:
+    build:
+      context: .
+      target: codex
+      args:
+        USER_ID: "${UID:-1000}"
+        GROUP_ID: "${GID:-1000}"
+    image: agent-arena-codex:latest
+    container_name: arena-codex
+    network_mode: host
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./auth/codex:/home/ubuntu/.codex
+      - ./workspace/codex:/workspace
+      - ./prompts:/prompts:ro
+      - ./scripts:/scripts:ro
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]

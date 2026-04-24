@@ -1,0 +1,30 @@
+# ── local Claude Code settings ────────────────────────────────────────────────
+.claude/
+
+# ── sensitive: auth tokens ────────────────────────────────────────────────────
+auth/
+
+# ── live working directories (archived to results/ after each run) ────────────
+/workspace/
+
+# ── environment variables ─────────────────────────────────────────────────────
+.env
+
+# ── legacy directory names (pre-restructure) ──────────────────────────────────
+claude-auth/
+codex-auth/
+claude-workspace/
+codex-workspace/
+
+# ── run artifacts (local only, not committed) ─────────────────────────────────
+results/
+
+# ── Python ────────────────────────────────────────────────────────────────────
+**/__pycache__/
+**/*.pyc
+**/.venv/
+
+# ── misc ──────────────────────────────────────────────────────────────────────
+**/uv.lock
+*.log
+.DS_Store
