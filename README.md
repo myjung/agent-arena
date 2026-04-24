@@ -2,7 +2,7 @@
 
 # Agent Arena
 
-[![CI](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml)
+[![CI](https://github.com/myjung/agent-arena/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml)
 
 A reproducible harness for running **Claude Code** and **Codex** side-by-side in isolated Docker containers and comparing the outputs of a concrete coding task.
 

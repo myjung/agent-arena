@@ -2,7 +2,7 @@
 
 # Agent Arena
 
-[![CI](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml)
+[![CI](https://github.com/myjung/agent-arena/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml)
 
 **Claude Code**와 **Codex**를 격리된 Docker 컨테이너에서 동시에 실행하고, 동일한 코딩 태스크에 대한 결과를 정성적으로 비교하는 평가 환경입니다.
 
