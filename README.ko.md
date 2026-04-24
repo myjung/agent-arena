@@ -2,9 +2,24 @@
 
 # Agent Arena
 
+[![CI](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml)
+
 **Claude Code**와 **Codex**를 격리된 Docker 컨테이너에서 동시에 실행하고, 동일한 코딩 태스크에 대한 결과를 정성적으로 비교하는 평가 환경입니다.
 
 두 모델은 동일한 프롬프트, 동일하게 사전 설치된 도구, 동일한 시간 제한 아래에서 실행됩니다. 실행 결과(생성된 코드 + 전체 대화 로그)는 매 실행마다 아카이브되어 나중에 비교할 수 있습니다.
+
+## 요구사항
+
+| 항목 | 설명 |
+|---|---|
+| **Linux** (권장) 또는 macOS / WSL2 | `network_mode: host`는 Linux에서 가장 안정적으로 동작합니다. macOS에서는 Docker Desktop 네트워크 스택 특성상 OAuth 콜백이 다르게 동작할 수 있습니다. |
+| **Docker Engine ≥ 24** + **Docker Compose v2** | `docker compose`(공백 포함, `docker-compose` 아님)가 필요합니다. `docker compose version`으로 확인. |
+| **bash ≥ 4** | `arena` CLI 실행에 필요합니다. macOS 기본 bash는 v3 — `brew install bash`로 업그레이드하세요. |
+| **rsync** | `arena run` 시 워크스페이스 시드에 사용됩니다. 대부분의 Linux에 기본 설치. |
+| **Python ≥ 3.10** (호스트) | `arena status`, `arena archive` 명령이 호스트에서 `scripts/arena_status.py`, `scripts/arena_report.py`를 호출합니다. |
+| **여유 디스크 ~7 GB** | Docker 이미지 2개, 각 ~3 GB (Playwright Chromium 포함). |
+| **RAM 4 GB 이상** (권장) | 두 컨테이너가 동시에 Playwright Chromium을 구동할 수 있습니다. |
+| **네트워크** | `network_mode: host` — 두 컨테이너가 호스트 네트워크 스택을 공유합니다. OAuth 콜백 및 웹 접근에 필수. |
 
 ## 디렉토리 구조
 
@@ -258,3 +273,32 @@ docker compose down --rmi all   # 이미지까지 삭제
 # 완전 초기화 (재로그인 필요)
 rm -rf auth/claude/* auth/codex/* workspace/claude/* workspace/codex/*
 ```
+
+## 테스트
+
+### 경량 CI (자격증명 불필요, docker 빌드 불필요)
+
+push 시마다 GitHub Actions에서 자동 실행되며, 로컬에서도 바로 실행 가능합니다:
+
+```bash
+bash tests/run-ci.sh
+```
+
+검증 범위:
+- `arena` bash 구문 검사 + 오류 경로 스모크 테스트
+- `inputs/` 디렉토리 구조 검증
+- `docker compose config` (compose YAML 파싱, 데몬 빌드 불필요)
+- `arena_status.py`, `arena_report.py` 파서에 대한 pytest 유닛 테스트
+
+### 풀 E2E 테스트 (자격증명 + 실행 중인 컨테이너 필요)
+
+전체 파이프라인을 엔드투엔드로 검증합니다: build → up → verify → run → archive → 아티팩트 확인.
+
+```bash
+./arena test
+```
+
+`inputs/_smoke/prompt.md`의 간단한 스모크 프롬프트를 에이전트당 10분 타임아웃으로 실행하고, 워크스페이스·세션 로그·리포트가 모두 생성되었는지 확인합니다. 최초 환경 구성 후 또는 하네스 구조 변경 후에 한 번 실행하세요.
+
+> **참고:** `./arena test`는 컨테이너를 실행 상태로 유지하고 `results/run-N/` 디렉토리를 생성합니다.
+> 초기 상태로 돌아가려면 `./arena down`과 `./arena reset`을 실행하세요.

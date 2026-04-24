@@ -2,9 +2,24 @@
 
 # Agent Arena
 
+[![CI](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/agent-arena/actions/workflows/ci.yml)
+
 A reproducible harness for running **Claude Code** and **Codex** side-by-side in isolated Docker containers and comparing the outputs of a concrete coding task.
 
 Each model gets an identical prompt, identical pre-installed tools, and a time-boxed workspace. Results — generated code plus full conversation logs — are archived per run for later comparison.
+
+## Requirements
+
+| Requirement | Notes |
+|---|---|
+| **Linux** (recommended) or macOS / WSL2 | `network_mode: host` works natively on Linux. On macOS, Docker Desktop's userspace network stack means OAuth callbacks may behave differently. |
+| **Docker Engine ≥ 24** + **Docker Compose v2** | `docker compose` (with a space, not `docker-compose`) must be available. Run `docker compose version` to confirm. |
+| **bash ≥ 4** | Required to run the `arena` CLI. macOS ships bash 3 — upgrade via Homebrew: `brew install bash`. |
+| **rsync** | Used by `arena run` to seed workspaces. Pre-installed on most Linux systems. |
+| **Python ≥ 3.10** (host) | `arena status` and `arena archive` call `scripts/arena_status.py` and `scripts/arena_report.py` from the host. |
+| **~7 GB free disk** | Two Docker images are ~3 GB each (Playwright Chromium bundled). |
+| **4 GB RAM** (recommended) | Both containers may run Playwright Chromium simultaneously. |
+| **Network** | `network_mode: host` — both containers share the host network stack. Required for OAuth callbacks and external web access. |
 
 ## Repository layout
 
@@ -263,3 +278,32 @@ docker compose down --rmi all   # remove images as well
 # Full reset — requires re-login
 rm -rf auth/claude/* auth/codex/* workspace/claude/* workspace/codex/*
 ```
+
+## Testing
+
+### Lightweight CI (no credentials, no docker build)
+
+Runs on every push via GitHub Actions. Also runnable locally:
+
+```bash
+bash tests/run-ci.sh
+```
+
+Covers:
+- `arena` bash syntax + error-path smoke tests
+- `inputs/` directory structure validation
+- `docker compose config` (compose YAML parse, no daemon build needed)
+- pytest unit tests for `arena_status.py` and `arena_report.py` parsers
+
+### Full E2E test (credentials + running containers required)
+
+Verifies the complete pipeline end-to-end: build → up → verify → run → archive → artifact check.
+
+```bash
+./arena test
+```
+
+This runs a trivial smoke prompt (`inputs/_smoke/prompt.md`) against both agents with a 10-minute timeout and checks that workspaces, session logs, and a report are all produced. Run once after first-time setup and after any structural changes to the harness.
+
+> **Note:** `./arena test` leaves containers running and creates a `results/run-N/` entry.
+> Run `./arena down` and `./arena reset` afterwards if you want a clean state.

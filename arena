@@ -46,6 +46,9 @@ Commands:
   report [RUN]                       Print the report.md for RUN (default: latest).
                                      RUN = "run-03" or just "03".
   reset                              Wipe workspace + in-container session history
+  test                               Full E2E smoke test: build (if needed), up,
+                                     verify, run inputs/_smoke, archive, check
+                                     artifacts. Requires .env with credentials.
   help                               Show this message
 EOF
 }
@@ -139,9 +142,9 @@ cmd_verify() {
 #
 # Positional args are passed through to the inner bash shell so that
 # single-quoted heredoc-style strings are not interpolated on the host:
-#   $1 = prompt path, $2 = model (or empty), $3 = effort (or empty)
+#   $1 = prompt path, $2 = model (or empty), $3 = effort (or empty), $4 = timeout
 run_model() {
-  local model="$1" container_prompt="$2" model_id="${3:-}" effort="${4:-}"
+  local model="$1" container_prompt="$2" model_id="${3:-}" effort="${4:-}" timeout_val="${5:-2h}"
   case "$model" in
     claude)
       docker compose exec -T claude bash -c '
@@ -149,10 +152,10 @@ run_model() {
         args=(--dangerously-skip-permissions)
         [[ -n "$2" ]] && args+=(--model "$2")
         [[ -n "$3" ]] && args+=(--effort "$3")
-        timeout 2h claude "${args[@]}" -p "$(cat "$1")" \
+        timeout "$4" claude "${args[@]}" -p "$(cat "$1")" \
           2>&1 | tee /workspace/session.log
         echo "[exit code: $?]" >> /workspace/session.log
-      ' _ "$container_prompt" "$model_id" "$effort"
+      ' _ "$container_prompt" "$model_id" "$effort" "$timeout_val"
       ;;
     codex)
       docker compose exec -T codex bash -c '
@@ -160,10 +163,10 @@ run_model() {
         args=(--skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
         [[ -n "$2" ]] && args+=(--model "$2")
         [[ -n "$3" ]] && args+=(-c "model_reasoning_effort=$3")
-        timeout 2h codex exec "${args[@]}" "$(cat "$1")" \
+        timeout "$4" codex exec "${args[@]}" "$(cat "$1")" \
           2>&1 | tee /workspace/session.log
         echo "[exit code: $?]" >> /workspace/session.log
-      ' _ "$container_prompt" "$model_id" "$effort"
+      ' _ "$container_prompt" "$model_id" "$effort" "$timeout_val"
       ;;
     *)
       echo "error: unknown model: $model" >&2
@@ -187,7 +190,7 @@ human_duration() {
 }
 
 cmd_run() {
-  local only="" input_arg=""
+  local only="" input_arg="" run_timeout="2h"
   local claude_model="" claude_effort="" codex_model="" codex_effort=""
   while (( $# > 0 )); do
     case "$1" in
@@ -196,6 +199,7 @@ cmd_run() {
       --claude-effort)  claude_effort="${2:-}"; shift 2 ;;
       --codex-model)    codex_model="${2:-}"; shift 2 ;;
       --codex-effort)   codex_effort="${2:-}"; shift 2 ;;
+      --timeout)        run_timeout="${2:-2h}"; shift 2 ;;
       -h|--help)        usage; return 0 ;;
       -*)               echo "error: unknown option: $1" >&2; return 1 ;;
       *)                input_arg="$1"; shift ;;
@@ -225,7 +229,7 @@ cmd_run() {
     claude)
       seed_workspace "$host_dir" claude
       claude_start=$(date +%s)
-      run_model claude "$container_prompt" "$claude_model" "$claude_effort" || cstatus=$?
+      run_model claude "$container_prompt" "$claude_model" "$claude_effort" "$run_timeout" || cstatus=$?
       claude_end=$(date +%s)
       meta_put claude_start "$claude_start"
       meta_put claude_end   "$claude_end"
@@ -235,7 +239,7 @@ cmd_run() {
     codex)
       seed_workspace "$host_dir" codex
       codex_start=$(date +%s)
-      run_model codex "$container_prompt" "$codex_model" "$codex_effort" || xstatus=$?
+      run_model codex "$container_prompt" "$codex_model" "$codex_effort" "$run_timeout" || xstatus=$?
       codex_end=$(date +%s)
       meta_put codex_start "$codex_start"
       meta_put codex_end   "$codex_end"
@@ -245,11 +249,11 @@ cmd_run() {
     "")
       seed_workspace "$host_dir" claude
       seed_workspace "$host_dir" codex
-      echo "[$(date '+%H:%M:%S')] Running claude and codex in parallel (2h each)"
+      echo "[$(date '+%H:%M:%S')] Running claude and codex in parallel ($run_timeout each)"
       claude_start=$(date +%s); codex_start=$claude_start
-      run_model claude "$container_prompt" "$claude_model" "$claude_effort" > claude-run.log 2>&1 &
+      run_model claude "$container_prompt" "$claude_model" "$claude_effort" "$run_timeout" > claude-run.log 2>&1 &
       local cpid=$!
-      run_model codex  "$container_prompt" "$codex_model"  "$codex_effort"  > codex-run.log  2>&1 &
+      run_model codex  "$container_prompt" "$codex_model"  "$codex_effort"  "$run_timeout" > codex-run.log  2>&1 &
       local xpid=$!
       echo "  claude pid=$cpid (log: claude-run.log)"
       echo "  codex  pid=$xpid (log: codex-run.log)"
@@ -425,6 +429,144 @@ cmd_status() {
   exec python3 scripts/arena_status.py "$@"
 }
 
+cmd_test() {
+  local test_input="_smoke" timeout_val="10m"
+  echo "[$(date '+%H:%M:%S')] === Agent Arena Full E2E Test ==="
+
+  # 1. Preflight: .env present + at least one credential per agent
+  if [[ ! -f ".env" ]]; then
+    echo "error: .env not found — run: cp .env.sample .env and fill in credentials" >&2
+    return 1
+  fi
+  local has_claude=0 has_codex=0
+  grep -qE '^CLAUDE_CODE_OAUTH_TOKEN=[^[:space:]]+' .env 2>/dev/null && has_claude=1
+  grep -qE '^ANTHROPIC_API_KEY=[^[:space:]]+' .env 2>/dev/null && has_claude=1
+  grep -qE '^OPENAI_API_KEY=[^[:space:]]+' .env 2>/dev/null && has_codex=1
+  [[ -n "$(ls auth/codex/ 2>/dev/null)" ]] && has_codex=1
+  (( has_claude )) || echo "warning: no Claude credential found (CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY in .env)"
+  (( has_codex ))  || echo "warning: no Codex credential found (OPENAI_API_KEY in .env or auth/codex/ OAuth)"
+
+  # 2. Build images if not present
+  if ! docker image inspect agent-arena-claude:latest >/dev/null 2>&1 || \
+     ! docker image inspect agent-arena-codex:latest  >/dev/null 2>&1; then
+    echo "[$(date '+%H:%M:%S')] Images not found — building (~15-20 min)..."
+    cmd_build
+  else
+    echo "[$(date '+%H:%M:%S')] Images present, skipping build"
+  fi
+
+  # 3. Ensure containers are running
+  local claude_up=0 codex_up=0
+  docker compose ps --status running 2>/dev/null | grep -q arena-claude && claude_up=1
+  docker compose ps --status running 2>/dev/null | grep -q arena-codex  && codex_up=1
+  if (( ! claude_up || ! codex_up )); then
+    echo "[$(date '+%H:%M:%S')] Starting containers..."
+    cmd_up
+    sleep 3
+  else
+    echo "[$(date '+%H:%M:%S')] Containers already running"
+  fi
+
+  # 4. Reset workspace for a clean smoke run
+  echo "[$(date '+%H:%M:%S')] Resetting workspace..."
+  cmd_reset
+
+  # 5. Verify
+  echo "[$(date '+%H:%M:%S')] Verifying container environment..."
+  local verify_out
+  verify_out=$(
+    docker compose exec claude bash /scripts/verify.sh 2>&1 || true
+    echo "---"
+    docker compose exec codex  bash /scripts/verify.sh 2>&1 || true
+  )
+  echo "$verify_out"
+  if echo "$verify_out" | grep -q '\[FAIL\]'; then
+    echo "error: verify found [FAIL] lines — fix before running" >&2
+    return 1
+  fi
+
+  # 6. Seed and run smoke input
+  echo "[$(date '+%H:%M:%S')] Running smoke evaluation (input: $test_input, timeout: $timeout_val each)..."
+  seed_workspace "inputs/$test_input" claude
+  seed_workspace "inputs/$test_input" codex
+
+  # Determine expected archive directory
+  local next_n=1
+  while [[ -d "results/run-$(printf '%02d' "$next_n")" ]]; do ((next_n++)); done
+  local expected_run="results/run-$(printf '%02d' "$next_n")"
+
+  # Initialise run metadata
+  : > "$RUN_META"
+  meta_put input "$test_input"
+  meta_put initial_workspace "no"
+  meta_put only ""
+  meta_put claude_model ""; meta_put claude_effort ""
+  meta_put codex_model "";  meta_put codex_effort ""
+  meta_put started_at "$(date '+%Y-%m-%d %H:%M:%S')"
+
+  local container_prompt="/inputs/$test_input/prompt.md"
+  local claude_start codex_start claude_end codex_end cstatus=0 xstatus=0
+  claude_start=$(date +%s); codex_start=$claude_start
+
+  run_model claude "$container_prompt" "" "" "$timeout_val" > claude-run.log 2>&1 &
+  local cpid=$!
+  run_model codex  "$container_prompt" "" "" "$timeout_val" > codex-run.log  2>&1 &
+  local xpid=$!
+  echo "  claude pid=$cpid  codex pid=$xpid  (logs: claude-run.log, codex-run.log)"
+
+  wait "$cpid" || cstatus=$?; claude_end=$(date +%s)
+  echo "[$(date '+%H:%M:%S')] claude finished (exit=$cstatus)"
+  wait "$xpid" || xstatus=$?; codex_end=$(date +%s)
+  echo "[$(date '+%H:%M:%S')] codex  finished (exit=$xstatus)"
+
+  meta_put claude_start "$claude_start"; meta_put claude_end "$claude_end"; meta_put claude_exit "$cstatus"
+  meta_put codex_start  "$codex_start";  meta_put codex_end  "$codex_end";  meta_put codex_exit  "$xstatus"
+
+  # 6. Archive
+  echo "[$(date '+%H:%M:%S')] Archiving..."
+  cmd_archive
+
+  # 7. Validate artifacts
+  echo "[$(date '+%H:%M:%S')] Checking artifacts in $expected_run ..."
+  local test_fail=0
+  local check_path
+  for check_path in \
+      "$expected_run/claude/workspace" \
+      "$expected_run/codex/workspace"; do
+    if [[ -d "$check_path" ]]; then
+      echo "  [PASS] exists:    $check_path"
+    else
+      echo "  [FAIL] missing:   $check_path"
+      test_fail=1
+    fi
+  done
+  local check_file
+  for check_file in \
+      "$expected_run/claude/session.jsonl" \
+      "$expected_run/codex/session.jsonl" \
+      "$expected_run/meta.txt" \
+      "$expected_run/report.md"; do
+    if [[ -s "$check_file" ]]; then
+      echo "  [PASS] non-empty: $check_file"
+    else
+      echo "  [FAIL] missing or empty: $check_file"
+      test_fail=1
+    fi
+  done
+  (( cstatus == 0 )) || { echo "  [FAIL] claude exit=$cstatus"; test_fail=1; }
+  (( xstatus == 0 )) || { echo "  [FAIL] codex  exit=$xstatus"; test_fail=1; }
+
+  echo
+  if (( test_fail == 0 )); then
+    echo "[$(date '+%H:%M:%S')] ALL CHECKS PASSED — run archived to $expected_run"
+    echo "  Tip: ./arena report  to view the full summary"
+  else
+    echo "[$(date '+%H:%M:%S')] SOME CHECKS FAILED — see details above"
+    echo "  Partial run dir: $expected_run  |  Logs: claude-run.log, codex-run.log"
+    return 1
+  fi
+}
+
 cmd_reset() {
   echo "[$(date '+%H:%M:%S')] Resetting workspace"
   for svc in claude codex; do
@@ -455,6 +597,7 @@ main() {
     archive)        cmd_archive "$@" ;;
     report)         cmd_report  "$@" ;;
     reset)          cmd_reset   "$@" ;;
+    test)           cmd_test    "$@" ;;
     -h|--help|help) usage ;;
     *) echo "error: unknown command: $cmd" >&2; usage >&2; exit 1 ;;
   esac
