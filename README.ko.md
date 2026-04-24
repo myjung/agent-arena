@@ -210,6 +210,8 @@ JSONL 파일만 읽으므로 실행 중인 에이전트에 영향이 없습니�
 
 ```bash
 ./arena archive   # 최근 실행 결과를 results/run-N/ 에 스냅샷
+./arena report    # results/run-N/report.md 출력 (기본값: 가장 최근 run)
+./arena report 03 # 특정 run 지정 ("03", "run-03", 또는 경로 허용)
 ./arena reset     # 워크스페이스와 컨테이너 내부 세션 히스토리 삭제
 ```
 
@@ -219,6 +221,9 @@ JSONL 파일만 읽으므로 실행 중인 에이전트에 영향이 없습니�
 - `claude/session.jsonl`, `codex/session.jsonl` — 원본 대화 로그
 - `meta.txt` — 입력 이름, 에이전트별 model/effort/실행시간/exit code, CLI 버전,
   아카이브/시작 시각
+- `report.md` — archive 시 자동 생성되는 마크다운 요약: 에이전트별 모델,
+  실행시간, 도구/토큰 카운트, 워크스페이스 파일 트리. `./arena report` 는
+  이 파일을 그대로 `cat` 합니다.
 
 ## 주요 플래그
 

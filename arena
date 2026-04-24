@@ -42,6 +42,9 @@ Commands:
   status --tail [AGENT] [--tail-n N] Dump recent assistant text + tool calls.
                                      AGENT = claude | codex | both (default both).
   archive                            Snapshot the latest run to results/run-N/
+                                     (also writes results/run-N/report.md)
+  report [RUN]                       Print the report.md for RUN (default: latest).
+                                     RUN = "run-03" or just "03".
   reset                              Wipe workspace + in-container session history
   help                               Show this message
 EOF
@@ -355,7 +358,67 @@ cmd_archive() {
     fmt_agent codex  "$m_codex_model"  "$m_codex_effort"  "$m_codex_start"  "$m_codex_end"  "$m_codex_exit"  "$codex_version"
   } > "$run_dir/meta.txt"
 
+  # Hand the run dir + metadata to the report generator. JSON is assembled
+  # here (not re-parsed from meta.txt) since archive already owns every value.
+  local archived_at
+  archived_at="$(date '+%Y-%m-%d %H:%M:%S')"
+  local claude_runtime="" codex_runtime=""
+  [[ -n "$m_claude_start" && -n "$m_claude_end" ]] && \
+    claude_runtime="$(human_duration "$m_claude_start" "$m_claude_end")"
+  [[ -n "$m_codex_start"  && -n "$m_codex_end"  ]] && \
+    codex_runtime="$(human_duration "$m_codex_start" "$m_codex_end")"
+
+  # Emit meta as JSON via a tiny inline python helper that reads positional
+  # args — avoids shell-quoting hazards and env-var export gymnastics.
+  python3 -c '
+import json, sys
+k = ["started_at","archived_at","input","initial_workspace","only",
+     "cv","cm","ce","cs","cen","cex","cr",
+     "xv","xm","xe","xs","xen","xex","xr"]
+d = dict(zip(k, sys.argv[1:]))
+print(json.dumps({
+    "started_at":        d["started_at"],
+    "archived_at":       d["archived_at"],
+    "input":             d["input"],
+    "initial_workspace": d["initial_workspace"],
+    "only":              d["only"],
+    "claude": {"version":d["cv"],"model":d["cm"],"effort":d["ce"],
+               "start":d["cs"],"end":d["cen"],"exit":d["cex"],"runtime":d["cr"]},
+    "codex":  {"version":d["xv"],"model":d["xm"],"effort":d["xe"],
+               "start":d["xs"],"end":d["xen"],"exit":d["xex"],"runtime":d["xr"]},
+}))
+' \
+    "$m_started" "$archived_at" "$m_input" "$m_seed" "$m_only" \
+    "$claude_version" "$m_claude_model" "$m_claude_effort" \
+    "$m_claude_start" "$m_claude_end" "$m_claude_exit" "$claude_runtime" \
+    "$codex_version"  "$m_codex_model"  "$m_codex_effort" \
+    "$m_codex_start"  "$m_codex_end"  "$m_codex_exit"  "$codex_runtime" \
+    | python3 scripts/arena_report.py "$run_dir"
+
   echo "[$(date '+%H:%M:%S')] Done: $run_dir ($(find "$run_dir" -type f | wc -l) files)"
+}
+
+cmd_report() {
+  local arg="${1:-}"
+  local run_dir=""
+  if [[ -z "$arg" ]]; then
+    run_dir=$(ls -d results/run-* 2>/dev/null | sort | tail -1 || true)
+    [[ -n "$run_dir" ]] || { echo "no archived runs in results/" >&2; exit 1; }
+  else
+    # Accept "run-03", "03", or a full path.
+    if [[ -d "$arg" ]]; then
+      run_dir="${arg%/}"
+    elif [[ -d "results/$arg" ]]; then
+      run_dir="results/$arg"
+    elif [[ -d "results/run-$arg" ]]; then
+      run_dir="results/run-$arg"
+    else
+      echo "error: no such run: $arg" >&2; exit 1
+    fi
+  fi
+  local report="$run_dir/report.md"
+  [[ -f "$report" ]] || { echo "error: $report missing (re-run ./arena archive)" >&2; exit 1; }
+  cat "$report"
 }
 
 cmd_status() {
@@ -390,6 +453,7 @@ main() {
     run)            cmd_run     "$@" ;;
     status)         cmd_status  "$@" ;;
     archive)        cmd_archive "$@" ;;
+    report)         cmd_report  "$@" ;;
     reset)          cmd_reset   "$@" ;;
     -h|--help|help) usage ;;
     *) echo "error: unknown command: $cmd" >&2; usage >&2; exit 1 ;;

@@ -215,6 +215,8 @@ the running agents.
 
 ```bash
 ./arena archive   # snapshot the latest run to results/run-N/
+./arena report    # print results/run-N/report.md (latest run by default)
+./arena report 03 # print a specific run (accepts "03", "run-03", or a path)
 ./arena reset     # wipe workspace + in-container session history
 ```
 
@@ -224,6 +226,9 @@ the running agents.
 - `claude/session.jsonl`, `codex/session.jsonl` — raw conversation logs
 - `meta.txt` — input name, per-agent model/effort/runtime/exit, CLI versions,
   archive + start timestamps
+- `report.md` — markdown summary generated at archive time: per-agent model,
+  runtime, tool/token counts, and the workspace file tree. `./arena report`
+  just `cat`s this file.
 
 ## Key flags
 
