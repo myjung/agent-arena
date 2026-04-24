@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 export UID
 export GID="$(id -g)"
 
-DEFAULT_PROMPT="prompts/url-shortener.md"
+DEFAULT_INPUT="url-shortener"
 
 usage() {
   cat <<'EOF'
@@ -21,36 +21,48 @@ Commands:
   login [claude|codex]               Run interactive OAuth login. No arg = both,
                                      sequentially (claude first, then codex).
   verify                             Run sanity checks inside both containers
-  run [PROMPT]                       Run both models in parallel against PROMPT.
-                                     PROMPT may be a path (prompts/foo.md) or a
-                                     name (foo) resolved under prompts/.
-                                     Defaults to prompts/url-shortener.md.
-  run --only <claude|codex> [PROMPT] Run only one model.
+  run [INPUT]                        Run both models in parallel against INPUT.
+                                     INPUT is a directory name under inputs/
+                                     (e.g. "url-shortener" -> inputs/url-shortener/).
+                                     Each input directory must contain prompt.md
+                                     and may contain initial_workspace/, whose
+                                     contents are copied into workspace/<agent>/
+                                     before the run. Defaults to url-shortener.
+  run --only <claude|codex> [INPUT]  Run only one model.
   archive                            Snapshot the latest run to results/run-N/
   reset                              Wipe workspace + in-container session history
   help                               Show this message
 EOF
 }
 
-# Resolve prompt arg to a host path under prompts/ and the matching in-container
-# path under /prompts/. Output: "<host>\t<container>" on stdout.
-resolve_prompt() {
-  local arg="$1" host_path
-  if [[ -f "$arg" ]]; then
-    host_path="$arg"
-  elif [[ -f "prompts/${arg}.md" ]]; then
-    host_path="prompts/${arg}.md"
-  elif [[ -f "prompts/${arg}" ]]; then
-    host_path="prompts/${arg}"
+# Resolve input arg to a host directory under inputs/ and produce
+# "<host_dir>\t<container_prompt_path>" on stdout.
+resolve_input() {
+  local arg="$1" host_dir
+  if [[ -d "inputs/$arg" ]]; then
+    host_dir="inputs/$arg"
+  elif [[ "$arg" == inputs/* ]] && [[ -d "$arg" ]]; then
+    host_dir="${arg%/}"
   else
-    echo "error: prompt not found: $arg" >&2
+    echo "error: input not found: $arg (expected inputs/$arg/)" >&2
     return 1
   fi
-  case "$host_path" in
-    prompts/*) ;;
-    *) echo "error: prompt must live under prompts/ (got: $host_path)" >&2; return 1 ;;
-  esac
-  printf '%s\t/%s\n' "$host_path" "$host_path"
+  if [[ ! -f "$host_dir/prompt.md" ]]; then
+    echo "error: missing $host_dir/prompt.md" >&2
+    return 1
+  fi
+  printf '%s\t/%s/prompt.md\n' "$host_dir" "$host_dir"
+}
+
+# Copy inputs/<name>/initial_workspace/ contents into workspace/<agent>/ if the
+# seed directory exists. Additive: existing files are overwritten, nothing is
+# deleted. Use `./arena reset` for a clean slate.
+seed_workspace() {
+  local host_dir="$1" agent="$2" seed="$1/initial_workspace"
+  [[ -d "$seed" ]] || return 0
+  mkdir -p "workspace/$agent"
+  echo "  seeding workspace/$agent/ from $seed/"
+  rsync -a "$seed/" "workspace/$agent/"
 }
 
 cmd_build()  { docker compose build "$@"; }
@@ -143,31 +155,39 @@ run_model() {
 }
 
 cmd_run() {
-  local only="" prompt_arg=""
+  local only="" input_arg=""
   while (( $# > 0 )); do
     case "$1" in
       --only)     only="${2:-}"; shift 2 ;;
       -h|--help)  usage; return 0 ;;
       -*)         echo "error: unknown option: $1" >&2; return 1 ;;
-      *)          prompt_arg="$1"; shift ;;
+      *)          input_arg="$1"; shift ;;
     esac
   done
-  prompt_arg="${prompt_arg:-$DEFAULT_PROMPT}"
+  input_arg="${input_arg:-$DEFAULT_INPUT}"
 
-  local resolved host_path container_path
-  resolved=$(resolve_prompt "$prompt_arg") || return 1
-  host_path="${resolved%$'\t'*}"
-  container_path="${resolved#*$'\t'}"
-  echo "[$(date '+%H:%M:%S')] prompt: $host_path -> $container_path"
+  local resolved host_dir container_prompt
+  resolved=$(resolve_input "$input_arg") || return 1
+  host_dir="${resolved%$'\t'*}"
+  container_prompt="${resolved#*$'\t'}"
+  echo "[$(date '+%H:%M:%S')] input: $host_dir -> $container_prompt"
 
   case "$only" in
-    claude) run_model claude "$container_path" ;;
-    codex)  run_model codex  "$container_path" ;;
+    claude)
+      seed_workspace "$host_dir" claude
+      run_model claude "$container_prompt"
+      ;;
+    codex)
+      seed_workspace "$host_dir" codex
+      run_model codex  "$container_prompt"
+      ;;
     "")
+      seed_workspace "$host_dir" claude
+      seed_workspace "$host_dir" codex
       echo "[$(date '+%H:%M:%S')] Running claude and codex in parallel (2h each)"
-      run_model claude "$container_path" > claude-run.log 2>&1 &
+      run_model claude "$container_prompt" > claude-run.log 2>&1 &
       local cpid=$!
-      run_model codex  "$container_path" > codex-run.log 2>&1 &
+      run_model codex  "$container_prompt" > codex-run.log 2>&1 &
       local xpid=$!
       echo "  claude pid=$cpid (log: claude-run.log)"
       echo "  codex  pid=$xpid (log: codex-run.log)"

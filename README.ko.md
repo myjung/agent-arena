@@ -13,8 +13,16 @@ agent-arena/
 ├── arena                    # 단일 CLI: build / up / verify / run / archive / reset
 ├── Dockerfile               # 멀티스테이지: base → claude / codex
 ├── docker-compose.yml       # 두 서비스 병렬 정의
-├── prompts/
-│   └── url-shortener.md     # 샘플 프롬프트 (양쪽 동일)
+├── inputs/                  # 평가 입력 — 테스트별 디렉토리 하나
+│   ├── url-shortener/
+│   │   └── prompt.md        # 단순 프롬프트, 빈 워크스페이스
+│   └── refactor-fastapi/
+│       ├── prompt.md
+│       └── initial_workspace/   # 실행 전 workspace/<agent>/ 로 복사됨
+│           ├── app.py
+│           ├── tests/
+│           ├── AGENTS.md        # 에이전트별 지시 (옵션)
+│           └── CLAUDE.md        # 아래 주의사항 참고
 ├── .env.sample              # 환경 변수 템플릿
 ├── scripts/
 │   └── verify.sh            # 컨테이너 내부 환경 검증 (/scripts/ 로 마운트)
@@ -112,13 +120,31 @@ Playwright Chromium이 포함되어 이미지가 2–3 GB 정도입니다.
 자격증명은 `./arena down`, `./arena up`, `./arena build` 를 거쳐도 유지되므로
 재빌드 후 재인증할 필요가 없습니다.
 
+## 입력 (inputs)
+
+입력은 `inputs/` 아래의 디렉토리 하나이며 다음을 포함합니다:
+
+- `prompt.md` — 두 모델 모두에게 동일하게 전달되는 프롬프트 (**필수**)
+- `initial_workspace/` — 실행 시작 전에 `workspace/<agent>/` 로 복사되는 시드 파일.
+  픽스처, 부분 작성된 코드, 수정 대상 기존 프로젝트 등에 사용 (**옵션**)
+
+시드 복사는 additive (`rsync` without `--delete`) 이므로, 깨끗한 상태에서
+시작하려면 `./arena reset` 을 먼저 실행하세요.
+
+**주의 — `initial_workspace/` 안의 `CLAUDE.md` / `AGENTS.md`.**
+Claude Code는 `CLAUDE.md` 를, Codex는 `AGENTS.md` 를 에이전트별 지시 문서로
+자동 인식합니다. 두 파일의 내용이 서로 다르면 두 에이전트가 사실상 다른
+문제를 푸는 셈이 되어 비교의 의미가 사라집니다. 에이전트별 지시를 의도적으로
+다르게 테스트하는 경우가 아니라면, 두 파일의 내용은 동일하게 유지하거나
+서로를 참조하게 하세요 (예: `inputs/refactor-fastapi/` 참고).
+
 ## 평가 실행
 
 ```bash
-./arena run                              # 양쪽 병렬 실행, 기본 프롬프트, 2시간 timeout
+./arena run                              # 양쪽 병렬 실행, 기본 입력, 2시간 timeout
 ./arena run --only claude                # 한쪽만 실행
-./arena run url-shortener                # 프롬프트 이름으로 지정
-./arena run prompts/url-shortener.md     # 프롬프트 경로로 지정
+./arena run url-shortener                # inputs/ 하위 디렉토리 이름으로 지정
+./arena run refactor-fastapi             # initial_workspace 시드가 있는 입력
 ```
 
 헤드리스 실행 로그는 `claude-run.log`, `codex-run.log` 에 저장되며, 실시간 워크스페이스
@@ -134,8 +160,8 @@ docker exec -it arena-codex  bash
 내부에서 동일한 프롬프트로 자동 승인 모드 실행:
 
 ```bash
-claude --dangerously-skip-permissions -p "$(cat /prompts/url-shortener.md)"
-codex  --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.md)"
+claude --dangerously-skip-permissions -p "$(cat /inputs/url-shortener/prompt.md)"
+codex  --dangerously-bypass-approvals-and-sandbox "$(cat /inputs/url-shortener/prompt.md)"
 ```
 
 ## 결과 아카이브 및 초기화

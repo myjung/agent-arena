@@ -13,8 +13,16 @@ agent-arena/
 ├── arena                    # single CLI: build / up / verify / run / archive / reset
 ├── Dockerfile               # multi-stage: base → claude / codex
 ├── docker-compose.yml       # two parallel services
-├── prompts/
-│   └── url-shortener.md     # sample prompt (identical for both models)
+├── inputs/                  # evaluation inputs — one directory per test
+│   ├── url-shortener/
+│   │   └── prompt.md        # plain prompt, empty workspace
+│   └── refactor-fastapi/
+│       ├── prompt.md
+│       └── initial_workspace/   # copied into workspace/<agent>/ before each run
+│           ├── app.py
+│           ├── tests/
+│           ├── AGENTS.md        # agent-specific instructions (optional)
+│           └── CLAUDE.md        # see caveat below
 ├── .env.sample              # environment variable template
 ├── scripts/
 │   └── verify.sh            # in-container sanity check (mounted at /scripts/)
@@ -113,13 +121,33 @@ Both models should report no `[FAIL]` lines.
 Credentials survive `./arena down`, `./arena up`, and `./arena build` — you
 should not need to re-authenticate after rebuilds.
 
+## Inputs
+
+An input is a directory under `inputs/` with:
+
+- `prompt.md` — the user-facing prompt, identical for both models (**required**)
+- `initial_workspace/` — seed files copied into `workspace/<agent>/` before the
+  run starts. Use this for fixtures, partially-written code, or existing
+  projects that the agents should modify (**optional**)
+
+Seeding is additive (`rsync` without `--delete`) — run `./arena reset` first
+if you want a clean workspace.
+
+**Caveat — `CLAUDE.md` and `AGENTS.md` inside `initial_workspace/`.**
+Claude Code reads `CLAUDE.md` and Codex reads `AGENTS.md` as
+agent-specific instructions. If the two files contain different content the
+agents are no longer solving the same problem, and the comparison loses its
+meaning. Keep them identical (or symlinked / cross-referenced, as in
+`inputs/refactor-fastapi/`) unless you deliberately want to probe per-agent
+instruction handling.
+
 ## Running an evaluation
 
 ```bash
-./arena run                              # both models, default prompt, 2h each
+./arena run                              # both models, default input, 2h each
 ./arena run --only claude                # one model only
-./arena run url-shortener                # explicit prompt by name
-./arena run prompts/url-shortener.md     # explicit prompt by path
+./arena run url-shortener                # explicit input by directory name
+./arena run refactor-fastapi             # input with initial_workspace seed
 ```
 
 Headless logs land in `claude-run.log` and `codex-run.log`; live in-workspace
@@ -135,8 +163,8 @@ docker exec -it arena-codex  bash
 Inside, run with full auto-approve against the same prompt:
 
 ```bash
-claude --dangerously-skip-permissions -p "$(cat /prompts/url-shortener.md)"
-codex  --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.md)"
+claude --dangerously-skip-permissions -p "$(cat /inputs/url-shortener/prompt.md)"
+codex  --dangerously-bypass-approvals-and-sandbox "$(cat /inputs/url-shortener/prompt.md)"
 ```
 
 ## Archiving and resetting

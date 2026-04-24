@@ -26,7 +26,7 @@ services:
       # OAuth tokens — persist across container restarts
       - ./auth/claude:/home/ubuntu/.claude
       - ./workspace/claude:/workspace
-      - ./prompts:/prompts:ro
+      - ./inputs:/inputs:ro
       - ./scripts:/scripts:ro
     stdin_open: true
     tty: true
@@ -48,7 +48,7 @@ services:
     volumes:
       - ./auth/codex:/home/ubuntu/.codex
       - ./workspace/codex:/workspace
-      - ./prompts:/prompts:ro
+      - ./inputs:/inputs:ro
       - ./scripts:/scripts:ro
     stdin_open: true
     tty: true
