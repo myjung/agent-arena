@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# Agent Arena entrypoint — single CLI for building, running, and archiving evaluations.
+
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# UID is provided by bash; GID must be computed. Both are read by docker-compose.yml.
+export UID
+export GID="$(id -g)"
+
+DEFAULT_PROMPT="prompts/url-shortener.md"
+
+usage() {
+  cat <<'EOF'
+Usage: ./arena <command> [options]
+
+Commands:
+  build                              Build docker images (one-time, ~15-20 min)
+  up                                 Start containers in the background
+  down                               Stop and remove containers
+  verify                             Run sanity checks inside both containers
+  run [PROMPT]                       Run both models in parallel against PROMPT.
+                                     PROMPT may be a path (prompts/foo.md) or a
+                                     name (foo) resolved under prompts/.
+                                     Defaults to prompts/url-shortener.md.
+  run --only <claude|codex> [PROMPT] Run only one model.
+  archive                            Snapshot the latest run to results/run-N/
+  reset                              Wipe workspace + in-container session history
+  help                               Show this message
+EOF
+}
+
+# Resolve prompt arg to a host path under prompts/ and the matching in-container
+# path under /prompts/. Output: "<host>\t<container>" on stdout.
+resolve_prompt() {
+  local arg="$1" host_path
+  if [[ -f "$arg" ]]; then
+    host_path="$arg"
+  elif [[ -f "prompts/${arg}.md" ]]; then
+    host_path="prompts/${arg}.md"
+  elif [[ -f "prompts/${arg}" ]]; then
+    host_path="prompts/${arg}"
+  else
+    echo "error: prompt not found: $arg" >&2
+    return 1
+  fi
+  case "$host_path" in
+    prompts/*) ;;
+    *) echo "error: prompt must live under prompts/ (got: $host_path)" >&2; return 1 ;;
+  esac
+  printf '%s\t/%s\n' "$host_path" "$host_path"
+}
+
+cmd_build()  { docker compose build "$@"; }
+cmd_up()     { docker compose up -d "$@"; }
+cmd_down()   { docker compose down "$@"; }
+
+cmd_verify() {
+  docker compose exec claude bash /scripts/verify.sh
+  echo
+  docker compose exec codex  bash /scripts/verify.sh
+}
+
+# Run a single model against a container-side prompt path.
+# The prompt path is passed as $1 to the inner shell via positional args, which
+# preserves single-quote literal semantics and avoids host-side interpolation.
+run_model() {
+  local model="$1" container_prompt="$2"
+  case "$model" in
+    claude)
+      docker compose exec -T claude bash -c '
+        cd /workspace
+        timeout 2h claude \
+          --dangerously-skip-permissions \
+          -p "$(cat "$1")" \
+          2>&1 | tee /workspace/session.log
+        echo "[exit code: $?]" >> /workspace/session.log
+      ' _ "$container_prompt"
+      ;;
+    codex)
+      docker compose exec -T codex bash -c '
+        cd /workspace
+        timeout 2h codex exec \
+          --skip-git-repo-check \
+          --dangerously-bypass-approvals-and-sandbox \
+          "$(cat "$1")" \
+          2>&1 | tee /workspace/session.log
+        echo "[exit code: $?]" >> /workspace/session.log
+      ' _ "$container_prompt"
+      ;;
+    *)
+      echo "error: unknown model: $model" >&2
+      return 1
+      ;;
+  esac
+}
+
+cmd_run() {
+  local only="" prompt_arg=""
+  while (( $# > 0 )); do
+    case "$1" in
+      --only)     only="${2:-}"; shift 2 ;;
+      -h|--help)  usage; return 0 ;;
+      -*)         echo "error: unknown option: $1" >&2; return 1 ;;
+      *)          prompt_arg="$1"; shift ;;
+    esac
+  done
+  prompt_arg="${prompt_arg:-$DEFAULT_PROMPT}"
+
+  local resolved host_path container_path
+  resolved=$(resolve_prompt "$prompt_arg") || return 1
+  host_path="${resolved%$'\t'*}"
+  container_path="${resolved#*$'\t'}"
+  echo "[$(date '+%H:%M:%S')] prompt: $host_path -> $container_path"
+
+  case "$only" in
+    claude) run_model claude "$container_path" ;;
+    codex)  run_model codex  "$container_path" ;;
+    "")
+      echo "[$(date '+%H:%M:%S')] Running claude and codex in parallel (2h each)"
+      run_model claude "$container_path" > claude-run.log 2>&1 &
+      local cpid=$!
+      run_model codex  "$container_path" > codex-run.log 2>&1 &
+      local xpid=$!
+      echo "  claude pid=$cpid (log: claude-run.log)"
+      echo "  codex  pid=$xpid (log: codex-run.log)"
+      local cstatus=0 xstatus=0
+      wait "$cpid" || cstatus=$?
+      echo "[$(date '+%H:%M:%S')] claude finished (exit=$cstatus)"
+      wait "$xpid" || xstatus=$?
+      echo "[$(date '+%H:%M:%S')] codex  finished (exit=$xstatus)"
+      [[ $cstatus -eq 0 && $xstatus -eq 0 ]] || return 1
+      ;;
+    *)
+      echo "error: --only must be 'claude' or 'codex' (got: $only)" >&2
+      return 1
+      ;;
+  esac
+}
+
+cmd_archive() {
+  local n=1
+  while [[ -d "results/run-$(printf '%02d' "$n")" ]]; do ((n++)); done
+  local run_dir="results/run-$(printf '%02d' "$n")"
+  echo "[$(date '+%H:%M:%S')] Archiving -> $run_dir"
+  mkdir -p "$run_dir/claude" "$run_dir/codex"
+
+  rsync -a --exclude='.venv/' --exclude='__pycache__/' --exclude='*.pyc' \
+    workspace/claude/ "$run_dir/claude/workspace/" 2>/dev/null || true
+  rsync -a --exclude='.venv/' --exclude='__pycache__/' --exclude='*.pyc' \
+    workspace/codex/ "$run_dir/codex/workspace/" 2>/dev/null || true
+
+  echo "  extracting session files..."
+  local claude_session codex_session
+  claude_session=$(docker compose exec claude bash -c \
+    'ls -S /home/ubuntu/.claude/projects/-workspace/*.jsonl 2>/dev/null | head -1' \
+    2>/dev/null | tr -d '\r')
+  if [[ -n "$claude_session" ]]; then
+    docker compose cp "claude:$claude_session" "$run_dir/claude/session.jsonl" 2>/dev/null || true
+  fi
+  codex_session=$(docker compose exec codex bash -c \
+    'find /home/ubuntu/.codex/sessions -name "*.jsonl" | sort | tail -1' \
+    2>/dev/null | tr -d '\r')
+  if [[ -n "$codex_session" ]]; then
+    docker compose cp "codex:$codex_session" "$run_dir/codex/session.jsonl" 2>/dev/null || true
+  fi
+
+  cat > "$run_dir/meta.txt" <<META
+run:       $n
+timestamp: $(date '+%Y-%m-%d %H:%M:%S')
+claude:    $(docker compose exec claude claude --version 2>/dev/null | head -1 || echo '?')
+codex:     $(docker compose exec codex codex --version 2>/dev/null | head -1 || echo '?')
+META
+
+  echo "[$(date '+%H:%M:%S')] Done: $run_dir ($(find "$run_dir" -type f | wc -l) files)"
+}
+
+cmd_reset() {
+  echo "[$(date '+%H:%M:%S')] Resetting workspace"
+  for svc in claude codex; do
+    docker compose exec "$svc" bash -c \
+      'pkill -f uvicorn 2>/dev/null; pkill -f "fastapi" 2>/dev/null; true' 2>/dev/null || true
+  done
+  rm -rf workspace/claude/* workspace/codex/* 2>/dev/null || true
+  echo "  workspace cleared"
+  docker compose exec claude bash -c \
+    'rm -f /home/ubuntu/.claude/projects/-workspace/*.jsonl 2>/dev/null; true'
+  docker compose exec codex bash -c \
+    'find /home/ubuntu/.codex/sessions -name "*.jsonl" -delete 2>/dev/null; true'
+  echo "  session history cleared"
+  echo "[$(date '+%H:%M:%S')] Reset complete"
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+  case "$cmd" in
+    build)          cmd_build   "$@" ;;
+    up)             cmd_up      "$@" ;;
+    down)           cmd_down    "$@" ;;
+    verify)         cmd_verify  "$@" ;;
+    run)            cmd_run     "$@" ;;
+    archive)        cmd_archive "$@" ;;
+    reset)          cmd_reset   "$@" ;;
+    -h|--help|help) usage ;;
+    *) echo "error: unknown command: $cmd" >&2; usage >&2; exit 1 ;;
+  esac
+}
+
+main "$@"

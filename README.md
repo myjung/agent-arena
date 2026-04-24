@@ -10,18 +10,14 @@ Each model gets an identical prompt, identical pre-installed tools, and a time-b
 
 ```
 agent-arena/
+├── arena                    # single CLI: build / up / verify / run / archive / reset
 ├── Dockerfile               # multi-stage: base → claude / codex
 ├── docker-compose.yml       # two parallel services
 ├── prompts/
 │   └── url-shortener.md     # sample prompt (identical for both models)
 ├── .env.sample              # environment variable template
 ├── scripts/
-│   ├── run-claude.sh        # start Claude Code (interactive shell)
-│   ├── run-codex.sh         # start Codex (interactive shell)
-│   ├── run-both.sh          # run both in parallel
-│   ├── verify.sh            # sanity-check container environment
-│   ├── archive.sh           # save run output to results/run-N/
-│   └── reset.sh             # wipe workspace for a clean next run
+│   └── verify.sh            # in-container sanity check (mounted at /scripts/)
 ├── auth/                    # OAuth tokens — gitignored, persisted via volume
 │   ├── claude/
 │   └── codex/
@@ -32,10 +28,10 @@ agent-arena/
     └── run-01/
         ├── claude/
         │   ├── workspace/   # files produced by Claude Code
-        │   └── conversation.txt
+        │   └── session.jsonl
         ├── codex/
         │   ├── workspace/   # files produced by Codex
-        │   └── conversation.txt
+        │   └── session.jsonl
         └── meta.txt
 ```
 
@@ -72,8 +68,7 @@ Choose one authentication method per model (API key recommended):
 ### 2. Build images (first time only, ~15–20 min)
 
 ```bash
-export UID=$(id -u) GID=$(id -g)
-docker compose build
+./arena build
 ```
 
 Images are ~2–3 GB because Playwright Chromium is bundled.
@@ -81,7 +76,7 @@ Images are ~2–3 GB because Playwright Chromium is bundled.
 ### 3. Start containers
 
 ```bash
-docker compose up -d
+./arena up
 ```
 
 Both containers idle on `sleep infinity`. Login and task execution happen via `exec`.
@@ -113,68 +108,48 @@ exit
 ### 5. Verify the environment
 
 ```bash
-docker compose exec claude bash /scripts/verify.sh
-docker compose exec codex  bash /scripts/verify.sh
+./arena verify
 ```
 
-Both should report no `[FAIL]` lines.
+Both models should report no `[FAIL]` lines.
 
 ## Running an evaluation
 
-### Interactive (recommended)
+```bash
+./arena run                              # both models, default prompt, 2h each
+./arena run --only claude                # one model only
+./arena run url-shortener                # explicit prompt by name
+./arena run prompts/url-shortener.md     # explicit prompt by path
+```
 
-Open two terminal panes and attach to each container directly so you can watch live output:
+Headless logs land in `claude-run.log` and `codex-run.log`; live in-workspace
+activity is in `workspace/<model>/session.log`.
+
+For interactive debugging, attach to a container and drive the CLI yourself:
 
 ```bash
-# Terminal 1
 docker exec -it arena-claude bash
-
-# Terminal 2
-docker exec -it arena-codex bash
+docker exec -it arena-codex  bash
 ```
 
-Inside each container, run the model with full auto-approve:
+Inside, run with full auto-approve against the same prompt:
 
 ```bash
-# Claude Code (inside arena-claude)
-claude --dangerously-skip-permissions
-
-# Codex (inside arena-codex)
-codex --dangerously-bypass-approvals-and-sandbox
-```
-
-Paste the contents of `prompts/url-shortener.md` when prompted, or feed it directly:
-
-```bash
-# Claude Code
 claude --dangerously-skip-permissions -p "$(cat /prompts/url-shortener.md)"
-
-# Codex
-codex --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.md)"
-```
-
-### Non-interactive (headless, 2-hour timeout)
-
-```bash
-./scripts/run-both.sh       # both models in parallel
-./scripts/run-claude.sh     # Claude Code only
-./scripts/run-codex.sh      # Codex only
+codex  --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.md)"
 ```
 
 ## Archiving and resetting
 
-After a run, save the outputs before wiping:
-
 ```bash
-./scripts/archive.sh   # copies workspace + conversation logs to results/run-N/
-./scripts/reset.sh     # wipes workspace and session history for next run
+./arena archive   # snapshot the latest run to results/run-N/
+./arena reset     # wipe workspace + in-container session history
 ```
 
 `results/run-N/` contains:
 - `claude/workspace/` — files produced by Claude Code
 - `codex/workspace/` — files produced by Codex
-- `claude/conversation.txt` — human-readable conversation log
-- `codex/conversation.txt` — human-readable conversation log
+- `claude/session.jsonl`, `codex/session.jsonl` — raw conversation logs
 - `meta.txt` — timestamp and CLI versions
 
 ## Key flags
@@ -203,14 +178,9 @@ After a run, save the outputs before wiping:
 ## Cleanup
 
 ```bash
-# Stop and remove containers (keep images)
-docker compose down
-
-# Remove images as well
-docker compose down --rmi all
-
-# Wipe workspace only (keep auth tokens)
-rm -rf workspace/claude/* workspace/codex/*
+./arena down                    # stop and remove containers (keep images)
+docker compose down --rmi all   # remove images as well
+./arena reset                   # wipe workspace (keep auth tokens)
 
 # Full reset — requires re-login
 rm -rf auth/claude/* auth/codex/* workspace/claude/* workspace/codex/*

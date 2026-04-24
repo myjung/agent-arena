@@ -10,18 +10,14 @@
 
 ```
 agent-arena/
+├── arena                    # 단일 CLI: build / up / verify / run / archive / reset
 ├── Dockerfile               # 멀티스테이지: base → claude / codex
 ├── docker-compose.yml       # 두 서비스 병렬 정의
 ├── prompts/
 │   └── url-shortener.md     # 샘플 프롬프트 (양쪽 동일)
 ├── .env.sample              # 환경 변수 템플릿
 ├── scripts/
-│   ├── run-claude.sh        # Claude Code 실행 (인터랙티브)
-│   ├── run-codex.sh         # Codex 실행 (인터랙티브)
-│   ├── run-both.sh          # 양쪽 병렬 실행
-│   ├── verify.sh            # 컨테이너 환경 검증
-│   ├── archive.sh           # 실행 결과를 results/run-N/ 에 보존
-│   └── reset.sh             # 다음 실행을 위한 워크스페이스 초기화
+│   └── verify.sh            # 컨테이너 내부 환경 검증 (/scripts/ 로 마운트)
 ├── auth/                    # OAuth 토큰 — gitignore됨, 볼륨으로 유지
 │   ├── claude/
 │   └── codex/
@@ -32,10 +28,10 @@ agent-arena/
     └── run-01/
         ├── claude/
         │   ├── workspace/   # Claude Code가 생성한 파일
-        │   └── conversation.txt
+        │   └── session.jsonl
         ├── codex/
         │   ├── workspace/   # Codex가 생성한 파일
-        │   └── conversation.txt
+        │   └── session.jsonl
         └── meta.txt
 ```
 
@@ -72,8 +68,7 @@ cp .env.sample .env
 ### 2. 이미지 빌드 (최초 1회, 약 15–20분 소요)
 
 ```bash
-export UID=$(id -u) GID=$(id -g)
-docker compose build
+./arena build
 ```
 
 Playwright Chromium이 포함되어 이미지가 2–3 GB 정도입니다.
@@ -81,7 +76,7 @@ Playwright Chromium이 포함되어 이미지가 2–3 GB 정도입니다.
 ### 3. 컨테이너 기동
 
 ```bash
-docker compose up -d
+./arena up
 ```
 
 두 컨테이너 모두 `sleep infinity`로 대기합니다. 로그인과 실행은 `exec`로 진행합니다.
@@ -113,68 +108,48 @@ exit
 ### 5. 환경 검증
 
 ```bash
-docker compose exec claude bash /scripts/verify.sh
-docker compose exec codex  bash /scripts/verify.sh
+./arena verify
 ```
 
-`[FAIL]` 항목이 없으면 준비 완료입니다.
+두 모델 모두 `[FAIL]` 항목이 없으면 준비 완료입니다.
 
 ## 평가 실행
 
-### 인터랙티브 방식 (권장)
+```bash
+./arena run                              # 양쪽 병렬 실행, 기본 프롬프트, 2시간 timeout
+./arena run --only claude                # 한쪽만 실행
+./arena run url-shortener                # 프롬프트 이름으로 지정
+./arena run prompts/url-shortener.md     # 프롬프트 경로로 지정
+```
 
-두 개의 터미널 창을 열고 각 컨테이너에 직접 접속합니다:
+헤드리스 실행 로그는 `claude-run.log`, `codex-run.log` 에 저장되며, 실시간 워크스페이스
+활동은 `workspace/<model>/session.log` 에서 확인할 수 있습니다.
+
+인터랙티브 디버깅이 필요하면 컨테이너에 직접 접속해서 CLI를 수동 실행하세요:
 
 ```bash
-# 터미널 1
 docker exec -it arena-claude bash
-
-# 터미널 2
-docker exec -it arena-codex bash
+docker exec -it arena-codex  bash
 ```
 
-각 컨테이너 안에서 자동 승인 모드로 모델을 실행합니다:
+내부에서 동일한 프롬프트로 자동 승인 모드 실행:
 
 ```bash
-# Claude Code (arena-claude 내부)
-claude --dangerously-skip-permissions
-
-# Codex (arena-codex 내부)
-codex --dangerously-bypass-approvals-and-sandbox
-```
-
-`prompts/url-shortener.md`의 내용을 프롬프트에 붙여넣거나, 직접 파일로 전달할 수 있습니다:
-
-```bash
-# Claude Code
 claude --dangerously-skip-permissions -p "$(cat /prompts/url-shortener.md)"
-
-# Codex
-codex --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.md)"
-```
-
-### 비대화형 방식 (2시간 timeout)
-
-```bash
-./scripts/run-both.sh       # 양쪽 병렬 실행
-./scripts/run-claude.sh     # Claude Code만
-./scripts/run-codex.sh      # Codex만
+codex  --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.md)"
 ```
 
 ## 결과 아카이브 및 초기화
 
-실행 완료 후 결과를 보존한 뒤 초기화합니다:
-
 ```bash
-./scripts/archive.sh   # 워크스페이스 + 대화 로그를 results/run-N/ 에 복사
-./scripts/reset.sh     # 워크스페이스와 세션 히스토리 삭제
+./arena archive   # 최근 실행 결과를 results/run-N/ 에 스냅샷
+./arena reset     # 워크스페이스와 컨테이너 내부 세션 히스토리 삭제
 ```
 
 `results/run-N/` 포함 내용:
 - `claude/workspace/` — Claude Code가 생성한 파일
 - `codex/workspace/` — Codex가 생성한 파일
-- `claude/conversation.txt` — 사람이 읽을 수 있는 대화 로그
-- `codex/conversation.txt` — 사람이 읽을 수 있는 대화 로그
+- `claude/session.jsonl`, `codex/session.jsonl` — 원본 대화 로그
 - `meta.txt` — 실행 시각과 CLI 버전 정보
 
 ## 주요 플래그
@@ -203,14 +178,9 @@ codex --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.m
 ## 정리
 
 ```bash
-# 컨테이너 중지 및 삭제 (이미지 유지)
-docker compose down
-
-# 이미지까지 삭제
-docker compose down --rmi all
-
-# 워크스페이스만 초기화 (auth 토큰 유지)
-rm -rf workspace/claude/* workspace/codex/*
+./arena down                    # 컨테이너 중지 및 삭제 (이미지 유지)
+docker compose down --rmi all   # 이미지까지 삭제
+./arena reset                   # 워크스페이스 초기화 (auth 토큰 유지)
 
 # 완전 초기화 (재로그인 필요)
 rm -rf auth/claude/* auth/codex/* workspace/claude/* workspace/codex/*
