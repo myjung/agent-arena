@@ -49,21 +49,13 @@ Everything is pre-installed so neither model wastes time on environment setup.
 
 ## Setup
 
-### 1. Copy and fill in environment variables
+### 1. Copy the environment template
 
 ```bash
 cp .env.sample .env
 ```
 
-Choose one authentication method per model (API key recommended):
-
-**Claude Code**
-- **Option A — API key (recommended):** set `ANTHROPIC_API_KEY` in `.env`
-- **Option B — OAuth:** leave the key blank, then log in manually (see step 3)
-
-**Codex**
-- **Option A — API key (recommended):** set `OPENAI_API_KEY` in `.env`
-- **Option B — OAuth:** leave the key blank, then log in manually (see step 3)
+Leave both token/key fields blank for now — the next steps will populate them.
 
 ### 2. Build images (first time only, ~15–20 min)
 
@@ -81,29 +73,34 @@ Images are ~2–3 GB because Playwright Chromium is bundled.
 
 Both containers idle on `sleep infinity`. Login and task execution happen via `exec`.
 
-### 4. OAuth login (skip if using API keys)
+### 4. Authenticate
 
-Log in **one at a time** to avoid localhost callback port conflicts.
+Choose one method per model.
 
-**Claude Code first:**
-
-```bash
-docker exec -it arena-claude bash
-claude auth login
-# Follow the URL printed in the terminal — open it in your host browser
-# Token saved to ./auth/claude/ — survives container restarts
-exit
-```
-
-**Then Codex:**
+**Claude Code — subscription OAuth (recommended for Pro/Max users):**
 
 ```bash
-docker exec -it arena-codex bash
-codex login
-# Follow the URL printed in the terminal
-# Token saved to ./auth/codex/
-exit
+./arena login claude
+# 1. Visit the URL shown and sign in in your browser.
+# 2. Copy the authorization code from the browser page.
+# 3. Paste it at the terminal prompt.
+# 4. A long-lived (1-year) token starting with `sk-ant-oat01-` is printed.
+# 5. Paste that token into .env as `CLAUDE_CODE_OAUTH_TOKEN=...`
+# 6. Run `./arena down && ./arena up` so the container picks up the env var.
 ```
+
+Alternative — API key (pay-as-you-go): set `ANTHROPIC_API_KEY` in `.env` instead
+and restart the container.
+
+**Codex — ChatGPT OAuth (recommended for ChatGPT Plus users):**
+
+```bash
+./arena login codex
+# Follow the URL in the browser. Credentials are written to ./auth/codex/
+# and persist across rebuilds — no manual copy/paste required.
+```
+
+Alternative — API key: set `OPENAI_API_KEY` in `.env` instead.
 
 ### 5. Verify the environment
 
@@ -112,6 +109,9 @@ exit
 ```
 
 Both models should report no `[FAIL]` lines.
+
+Credentials survive `./arena down`, `./arena up`, and `./arena build` — you
+should not need to re-authenticate after rebuilds.
 
 ## Running an evaluation
 
@@ -170,7 +170,7 @@ codex  --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.
 
 ## Notes
 
-1. **Log in one at a time.** Parallel OAuth login may cause localhost callback port conflicts.
+1. **Log in one at a time.** `./arena login` (no arg) handles this automatically by running claude first, then codex.
 2. **`network_mode: host`** — both OAuth callbacks and external web requests go through the host network stack.
 3. **Codex ChatGPT Memory** is a server-side feature and is not isolated by the container. If evaluation purity matters, clear ChatGPT Memory in account settings before each run.
 4. **Playwright** is pre-installed with `--with-deps` so system library dependencies are satisfied inside the container.

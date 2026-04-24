@@ -18,6 +18,8 @@ Commands:
   build                              Build docker images (one-time, ~15-20 min)
   up                                 Start containers in the background
   down                               Stop and remove containers
+  login [claude|codex]               Run interactive OAuth login. No arg = both,
+                                     sequentially (claude first, then codex).
   verify                             Run sanity checks inside both containers
   run [PROMPT]                       Run both models in parallel against PROMPT.
                                      PROMPT may be a path (prompts/foo.md) or a
@@ -54,6 +56,51 @@ resolve_prompt() {
 cmd_build()  { docker compose build "$@"; }
 cmd_up()     { docker compose up -d "$@"; }
 cmd_down()   { docker compose down "$@"; }
+
+# Interactive OAuth login.
+#
+# Claude: `claude setup-token` prints a URL, accepts the pasted OAuth code at
+#   a TTY prompt, and then DISPLAYS a long-lived (1y) token. It does not
+#   write the token to disk — the user copies it into .env as
+#   CLAUDE_CODE_OAUTH_TOKEN, which docker-compose passes to the container.
+# Codex:  `codex login` completes entirely via a URL visit and writes the
+#   credentials into /home/ubuntu/.codex/ (volume-mounted auth/codex/).
+#
+# We `exec` into `docker exec -it` so the script's shell is replaced and does
+# not sit between the terminal and docker (otherwise paste input can be
+# dropped). Consequence: no work can follow the exec. "both" re-invokes the
+# script twice to give each login a fresh exec.
+cmd_login() {
+  local which="${1:-both}"
+  case "$which" in
+    claude)
+      cat <<'EOF'
+[login] claude (subscription OAuth)
+
+  1. Visit the URL that appears below in your browser and sign in.
+  2. Copy the "Authorization code" shown on the page.
+  3. Paste it at the prompt here.
+  4. A long-lived token will be displayed — copy it and paste into .env:
+         CLAUDE_CODE_OAUTH_TOKEN=<token>
+     Then run `./arena up --force-recreate` (or `./arena down && ./arena up`)
+     so the new env var is picked up by the container.
+
+EOF
+      exec docker exec -it arena-claude claude setup-token
+      ;;
+    codex)
+      echo "[login] codex — follow the URL in the browser (no paste required)"
+      exec docker exec -it arena-codex codex login
+      ;;
+    both|"")
+      # Sequential to avoid localhost callback port conflicts.
+      "$0" login claude
+      echo
+      "$0" login codex
+      ;;
+    *) echo "error: login target must be 'claude' or 'codex' (got: $which)" >&2; return 1 ;;
+  esac
+}
 
 cmd_verify() {
   docker compose exec claude bash /scripts/verify.sh
@@ -198,6 +245,7 @@ main() {
     build)          cmd_build   "$@" ;;
     up)             cmd_up      "$@" ;;
     down)           cmd_down    "$@" ;;
+    login)          cmd_login   "$@" ;;
     verify)         cmd_verify  "$@" ;;
     run)            cmd_run     "$@" ;;
     archive)        cmd_archive "$@" ;;

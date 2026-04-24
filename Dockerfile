@@ -75,6 +75,13 @@ FROM base AS claude
 USER root
 RUN npm install -g @anthropic-ai/claude-code \
     && npm cache clean --force
+# Pre-create ~/.claude.json so claude-code does not emit a "config not found"
+# warning on every invocation after container recreation. Claude Code expects
+# this file at $HOME root (outside the ~/.claude/ volume mount), so without it
+# a stale backup under ~/.claude/backups/ triggers the warning repeatedly.
+RUN install -o ${USER_ID} -g ${GROUP_ID} -m 600 /dev/null /home/ubuntu/.claude.json \
+    && echo '{}' > /home/ubuntu/.claude.json \
+    && chown ${USER_ID}:${GROUP_ID} /home/ubuntu/.claude.json
 USER ${USER_ID}
 
 # Disable auto memory for evaluation isolation (on by default since v2.1.59)

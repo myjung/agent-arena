@@ -49,21 +49,13 @@ agent-arena/
 
 ## 설정
 
-### 1. 환경 변수 파일 생성
+### 1. 환경 변수 템플릿 복사
 
 ```bash
 cp .env.sample .env
 ```
 
-모델별로 인증 방식 중 하나를 선택하세요 (API 키 권장):
-
-**Claude Code**
-- **방법 A — API 키 (권장):** `.env`에 `ANTHROPIC_API_KEY` 설정
-- **방법 B — OAuth:** 키를 비워두고 아래 3단계에서 수동 로그인
-
-**Codex**
-- **방법 A — API 키 (권장):** `.env`에 `OPENAI_API_KEY` 설정
-- **방법 B — OAuth:** 키를 비워두고 아래 3단계에서 수동 로그인
+이 시점에선 토큰/키 값은 비워두세요 — 이후 단계에서 채웁니다.
 
 ### 2. 이미지 빌드 (최초 1회, 약 15–20분 소요)
 
@@ -81,29 +73,33 @@ Playwright Chromium이 포함되어 이미지가 2–3 GB 정도입니다.
 
 두 컨테이너 모두 `sleep infinity`로 대기합니다. 로그인과 실행은 `exec`로 진행합니다.
 
-### 4. OAuth 로그인 (API 키 사용 시 생략)
+### 4. 인증
 
-localhost 콜백 포트 충돌 방지를 위해 **순차적으로** 로그인합니다.
+모델별로 방식 하나를 선택하세요.
 
-**Claude Code 먼저:**
-
-```bash
-docker exec -it arena-claude bash
-claude auth login
-# 터미널에 출력된 URL을 호스트 브라우저에서 열고 인증 완료
-# 토큰이 ./auth/claude/ 에 저장 — 컨테이너 재시작 후에도 유지됨
-exit
-```
-
-**그 다음 Codex:**
+**Claude Code — 구독 OAuth (Pro/Max 사용자 권장):**
 
 ```bash
-docker exec -it arena-codex bash
-codex login
-# 터미널에 출력된 URL을 호스트 브라우저에서 열고 인증 완료
-# 토큰이 ./auth/codex/ 에 저장
-exit
+./arena login claude
+# 1. 출력되는 URL을 브라우저에서 열고 로그인.
+# 2. 페이지에 표시된 authorization code를 복사.
+# 3. 터미널 프롬프트에 붙여넣기.
+# 4. `sk-ant-oat01-` 로 시작하는 1년짜리 long-lived 토큰이 출력됨.
+# 5. 그 토큰을 .env 의 `CLAUDE_CODE_OAUTH_TOKEN=...` 에 붙여넣기.
+# 6. `./arena down && ./arena up` 으로 env var 반영을 위해 재기동.
 ```
+
+또는 API 키 (사용량 과금): `.env`에 `ANTHROPIC_API_KEY` 설정 후 재기동.
+
+**Codex — ChatGPT OAuth (ChatGPT Plus 사용자 권장):**
+
+```bash
+./arena login codex
+# 브라우저에서 URL을 따라 로그인. 자격증명은 ./auth/codex/ 에 저장되어
+# 재빌드 후에도 유지됨 — 수동 복사/붙여넣기 불필요.
+```
+
+또는 API 키: `.env`에 `OPENAI_API_KEY` 설정.
 
 ### 5. 환경 검증
 
@@ -112,6 +108,9 @@ exit
 ```
 
 두 모델 모두 `[FAIL]` 항목이 없으면 준비 완료입니다.
+
+자격증명은 `./arena down`, `./arena up`, `./arena build` 를 거쳐도 유지되므로
+재빌드 후 재인증할 필요가 없습니다.
 
 ## 평가 실행
 
@@ -170,7 +169,7 @@ codex  --dangerously-bypass-approvals-and-sandbox "$(cat /prompts/url-shortener.
 
 ## 주의사항
 
-1. **OAuth 로그인은 반드시 순차적으로.** 동시에 진행하면 localhost 콜백 포트가 충돌할 수 있습니다.
+1. **OAuth 로그인은 반드시 순차적으로.** `./arena login` (인자 없이)은 claude → codex 순서를 자동으로 보장합니다.
 2. **`network_mode: host`** — OAuth 콜백과 외부 웹 요청 모두 호스트 네트워크 스택을 통합니다.
 3. **Codex ChatGPT Memory**는 서버 사이드 기능으로 컨테이너로 격리되지 않습니다. 평가 순수성을 원한다면 실행 전에 ChatGPT 설정에서 Memory를 삭제하세요.
 4. **Playwright**는 `--with-deps`로 설치되어 컨테이너 내부에서 시스템 라이브러리 의존성이 충족됩니다.
